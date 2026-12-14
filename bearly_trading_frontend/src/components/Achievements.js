@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Award, Lock, Sparkles } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
 import { achievements, getApiErrorMessage } from '../services/api';
 
 const rarityStyles = {
@@ -12,8 +11,6 @@ const rarityStyles = {
 };
 
 const Achievements = () => {
-  const { user } = useAuth();
-  const userId = user?.id ?? user?.user_id;
   const [data, setData] = useState(null);
   const [filter, setFilter] = useState('All');
   const [loading, setLoading] = useState(true);
@@ -23,13 +20,8 @@ const Achievements = () => {
     let active = true;
 
     const loadAchievements = async () => {
-      if (!userId) {
-        setError('Your account could not be identified. Please sign in again.');
-        setLoading(false);
-        return;
-      }
       try {
-        const response = await achievements.getAchievements(userId);
+        const response = await achievements.getAchievements();
         if (active) {
           setData(response.data);
           setError('');
@@ -49,7 +41,7 @@ const Achievements = () => {
     return () => {
       active = false;
     };
-  }, [userId]);
+  }, []);
 
   const definitions = useMemo(
     () => (Array.isArray(data) ? data : data?.achievements || data?.definitions || []),

@@ -1,0 +1,27 @@
+{
+  "simulation": {
+    "cycle_seconds": 5,
+    "tick_size": 0.01,
+    "market_volatility": 0.01,
+    "sector_volatility": 0.007,
+    "stock_volatility": 0.026,
+    "momentum_weight": 0.12,
+    "momentum_decay": 0.8,
+    "mean_reversion_weight": 0.0005,
+    "normal_event_probability": 0.00002,
+    "extreme_event_probability": 0.000001,
+    "lease_seconds": 30,
+    "volatility_by_sector": {
+      "Financial Services": 0.85,
+      "Information Technology": 1.0,
+      "Energy": 1.15,
+      "Automotive": 1.2,
+      "Healthcare": 0.95
+    }
+  },
+  "reference_sync": {
+    "enabled": false,
+    "interval_days": 7,
+    "retry_days": 1
+  }
+}

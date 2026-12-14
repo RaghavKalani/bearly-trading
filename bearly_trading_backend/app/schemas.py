@@ -1,22 +1,80 @@
 from pydantic import BaseModel
 from decimal import Decimal
-from pydantic import Field
+from pydantic import ConfigDict, EmailStr, Field, model_validator
 from typing import List, Optional
 
-class TokenData(BaseModel):
-    email: str
+class AuthRegister(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
-class UserCreate(BaseModel):
-    username: str
-    email: str
+    full_name: str = Field(min_length=1, max_length=120)
+    email: EmailStr
     password: str
+    confirm_password: str
+    terms_accepted: bool
 
-class UserLogin(BaseModel):
-    email: str
+    @model_validator(mode="after")
+    def validate_registration(self):
+        if self.password != self.confirm_password:
+            raise ValueError("Passwords do not match.")
+        if len(self.password) < 8:
+            raise ValueError("Password must contain at least 8 characters.")
+        if not any(character.isupper() for character in self.password):
+            raise ValueError("Password must contain at least one uppercase letter.")
+        if not any(not character.isalnum() and not character.isspace() for character in self.password):
+            raise ValueError("Password must contain at least one special character.")
+        if not self.terms_accepted:
+            raise ValueError("You must accept the Terms and Conditions.")
+        return self
+
+
+class AuthLogin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
     password: str
+    remember_me: bool = False
 
-class GoogleLogin(BaseModel):
-    credential: str  # Google OAuth token
+
+class ChangePassword(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str
+    new_password: str
+    confirm_password: str
+
+    @model_validator(mode="after")
+    def validate_new_password(self):
+        if self.new_password != self.confirm_password:
+            raise ValueError("Passwords do not match.")
+        if len(self.new_password) < 8:
+            raise ValueError("Password must contain at least 8 characters.")
+        if not any(character.isupper() for character in self.new_password):
+            raise ValueError("Password must contain at least one uppercase letter.")
+        if not any(not character.isalnum() and not character.isspace() for character in self.new_password):
+            raise ValueError("Password must contain at least one special character.")
+        if self.current_password == self.new_password:
+            raise ValueError("Your new password must be different from your current password.")
+        return self
+
+
+class UserProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    display_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    bio: Optional[str] = Field(default=None, max_length=500)
+
+
+class AccountDeletionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool
+
+
+class EmailRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
 
 class TradeCreate(BaseModel):
     symbol: str

@@ -1,97 +1,118 @@
-import React, { createContext, useState, useContext, useEffect } from 'react';
-import { auth } from '../services/api';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { auth, getApiErrorMessage, setCsrfToken, users } from '../services/api';
 
 const AuthContext = createContext(null);
-
-const normalizeUserData = (userData) => ({
-  ...userData,
-  id: userData?.id ?? userData?.user_id,
-  user_id: userData?.user_id ?? userData?.id,
-});
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState(null);
-  const isGuestMode = process.env.NODE_ENV === 'development';
+
+  const clearSession = useCallback(() => {
+    setCsrfToken('');
+    setUser(null);
+  }, []);
 
   useEffect(() => {
     let active = true;
-
-    const initializeUser = async () => {
-      if (isGuestMode) {
-        try {
-          const response = await auth.guest();
-          if (active) {
-            setUser(normalizeUserData(response.data));
-          }
-        } catch (error) {
-          if (active) {
-            setAuthError(error.response?.data?.detail || error.message);
-          }
-        } finally {
-          if (active) {
-            setLoading(false);
-          }
+    const initializeSession = async () => {
+      try {
+        const response = await auth.me();
+        if (active) {
+          const { csrf_token: token, ...userData } = response.data;
+          setCsrfToken(token);
+          setUser(userData);
+          setAuthError(null);
         }
-        return;
+      } catch (error) {
+        if (active && error.response?.status !== 401) {
+          setAuthError(getApiErrorMessage(error, 'Unable to verify your sign-in session.'));
+        }
+      } finally {
+        if (active) setLoading(false);
       }
-
-      const storedUser = localStorage.getItem('user');
-      if (storedUser) {
-        setUser(normalizeUserData(JSON.parse(storedUser)));
-      }
-      setLoading(false);
     };
 
-    initializeUser();
+    const handleExpiredSession = () => clearSession();
+    window.addEventListener('bearly:session-expired', handleExpiredSession);
+    initializeSession();
     return () => {
       active = false;
+      window.removeEventListener('bearly:session-expired', handleExpiredSession);
     };
-  }, [isGuestMode]);
+  }, [clearSession]);
 
-  const login = async (email, password) => {
+  const login = async (email, password, rememberMe = false) => {
     try {
-      const response = await auth.login({ email, password });
-      const userData = normalizeUserData(response.data);
+      const response = await auth.login({ email, password, remember_me: rememberMe });
+      const { csrf_token: token, ...userData } = response.data;
+      setCsrfToken(token);
       setUser(userData);
-      localStorage.setItem('user', JSON.stringify(userData));
-      localStorage.setItem('token', userData.token); // Save token for API requests
+      setAuthError(null);
       return userData;
     } catch (error) {
-      throw error.response?.data?.detail || 'Login failed';
+      throw new Error(getApiErrorMessage(error, 'Sign-in failed.'));
     }
   };
 
   const register = async (userData) => {
     try {
       const response = await auth.register(userData);
-      const newUser = normalizeUserData(response.data);
+      const { csrf_token: token, ...newUser } = response.data;
+      setCsrfToken(token);
       setUser(newUser);
-      localStorage.setItem('user', JSON.stringify(newUser));
-      localStorage.setItem('token', newUser.token);
+      setAuthError(null);
       return newUser;
     } catch (error) {
-      throw error.response?.data?.detail || 'Registration failed';
+      throw new Error(getApiErrorMessage(error, 'Account creation failed.'));
     }
   };
 
-  const logout = () => {
-    setUser(null);
-    localStorage.removeItem('user');
-    localStorage.removeItem('token');
+  const logout = async () => {
+    try {
+      await auth.logout();
+      clearSession();
+      setAuthError(null);
+    } catch (error) {
+      throw new Error(getApiErrorMessage(error, 'Unable to sign out. Please try again.'));
+    }
   };
 
-  const googleLogin = async (credential) => {
+  const logoutAll = async () => {
     try {
-      const response = await auth.googleLogin(credential);
-      const userData = normalizeUserData(response.data);
-      setUser(userData);
-      localStorage.setItem('user', JSON.stringify(userData));
-      localStorage.setItem('token', userData.token);
-      return userData;
+      await auth.logoutAll();
+      clearSession();
+      setAuthError(null);
     } catch (error) {
-      throw error.response?.data?.detail || 'Google login failed';
+      throw new Error(getApiErrorMessage(error, 'Unable to sign out all sessions.'));
+    }
+  };
+
+  const changePassword = async (body) => {
+    try {
+      const response = await auth.changePassword(body);
+      clearSession();
+      return response.data;
+    } catch (error) {
+      throw new Error(getApiErrorMessage(error, 'Unable to change password.'));
+    }
+  };
+
+  const updateAccount = async (body) => {
+    try {
+      const response = await users.updateMe(body);
+      setUser((current) => ({ ...current, ...response.data }));
+      return response.data;
+    } catch (error) {
+      throw new Error(getApiErrorMessage(error, 'Unable to update your account.'));
+    }
+  };
+
+  const requestDeletion = async () => {
+    try {
+      return (await users.requestDeletion()).data;
+    } catch (error) {
+      throw new Error(getApiErrorMessage(error, 'Unable to record the deletion request.'));
     }
   };
 
@@ -100,10 +121,12 @@ export const AuthProvider = ({ children }) => {
     login,
     register,
     logout,
-    googleLogin,
+    logoutAll,
+    changePassword,
+    updateAccount,
+    requestDeletion,
     loading,
     authError,
-    isGuestMode,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -111,9 +134,7 @@ export const AuthProvider = ({ children }) => {
 
 export const useAuth = () => {
   const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
+  if (!context) throw new Error('useAuth must be used within an AuthProvider');
   return context;
 };
 

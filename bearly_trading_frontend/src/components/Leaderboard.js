@@ -1,19 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Medal, RefreshCw, Trophy } from 'lucide-react';
-import { getApiErrorMessage, leaderboard } from '../services/api';
+import {
+  getApiErrorMessage,
+  leaderboard,
+  MARKET_POLL_INTERVAL_MS,
+} from '../services/api';
+import CoinAmount from './CoinAmount';
+import { formatCoins } from '../utils/currency';
 
 const rankStyles = [
   'border-gold/50 bg-gold/10 text-gold-light',
   'border-line bg-midnight text-ink',
   'border-line bg-midnight text-muted',
 ];
-
-const formatCurrency = (value) =>
-  new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 2,
-  }).format(value);
 
 const Leaderboard = () => {
   const [players, setPlayers] = useState([]);
@@ -29,28 +28,35 @@ const Leaderboard = () => {
 
   useEffect(() => {
     let active = true;
+    let requestId = 0;
 
-    leaderboard
-      .getLeaderboard()
-      .then((response) => {
-        if (active) {
+    const refreshLeaderboard = async (initial = false) => {
+      const currentRequestId = ++requestId;
+      try {
+        const response = await leaderboard.getLeaderboard();
+        if (active && currentRequestId === requestId) {
           setPlayers(Array.isArray(response.data) ? response.data : []);
           setError('');
         }
-      })
-      .catch((requestError) => {
-        if (active) {
+      } catch (requestError) {
+        if (active && currentRequestId === requestId) {
           setError(getApiErrorMessage(requestError, 'Unable to load leaderboard.'));
         }
-      })
-      .finally(() => {
-        if (active) {
+      } finally {
+        if (active && initial) {
           setLoading(false);
         }
-      });
+      }
+    };
+    refreshLeaderboard(true);
+    const poll = window.setInterval(
+      () => refreshLeaderboard(false),
+      MARKET_POLL_INTERVAL_MS,
+    );
 
     return () => {
       active = false;
+      window.clearInterval(poll);
     };
   }, []);
 
@@ -142,18 +148,18 @@ const Leaderboard = () => {
                       {player.is_bot ? 'Deterministic simulator bot' : 'Trader'}
                     </p>
                     <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs sm:hidden">
-                      <span className="text-ink">{formatCurrency(Number(player.portfolio_value || 0))}</span>
+                      <span className="text-ink"><CoinAmount value={Number(player.portfolio_value || 0)} iconSize={12} /></span>
                       <span className={profit >= 0 ? 'text-positive' : 'text-negative'}>
-                        {profit >= 0 ? '+' : ''}{formatCurrency(profit)} · {Number(player.percent_return || 0).toFixed(2)}%
+                        {profit >= 0 ? '+' : ''}{formatCoins(profit)} · {Number(player.percent_return || 0).toFixed(2)}%
                       </span>
                     </div>
                   </div>
                   <div className="hidden text-right sm:block">
                     <p className="text-sm font-medium text-ink">
-                      {formatCurrency(Number(player.portfolio_value || 0))}
+                      <CoinAmount value={Number(player.portfolio_value || 0)} />
                     </p>
                     <p className={`mt-0.5 text-xs ${profit >= 0 ? 'text-positive' : 'text-negative'}`}>
-                      {profit >= 0 ? '+' : ''}{formatCurrency(profit)} · {Number(player.percent_return || 0).toFixed(2)}%
+                      {profit >= 0 ? '+' : ''}{formatCoins(profit)} · {Number(player.percent_return || 0).toFixed(2)}%
                     </p>
                   </div>
                   <span className="shrink-0 text-xs text-muted">#{rank}</span>

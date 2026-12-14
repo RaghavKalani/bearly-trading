@@ -1,17 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { useAuth } from '../context/AuthContext';
 import { getApiErrorMessage, trading } from '../services/api';
-
-const formatCurrency = (value) =>
-  new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 2,
-  }).format(Number(value || 0));
+import { formatCoins } from '../utils/currency';
 
 const TradeHistory = ({ refreshKey = 0 }) => {
-  const { user } = useAuth();
-  const userId = user?.id ?? user?.user_id;
   const [trades, setTrades] = useState([]);
   const [side, setSide] = useState('all');
   const [symbol, setSymbol] = useState('');
@@ -23,15 +14,9 @@ const TradeHistory = ({ refreshKey = 0 }) => {
   useEffect(() => {
     let active = true;
     const fetchTradeHistory = async () => {
-      if (!userId) {
-        setError('Your account could not be identified.');
-        setTrades([]);
-        setLoading(false);
-        return;
-      }
       setLoading(true);
       try {
-        const response = await trading.getTradeHistory(userId, {
+        const response = await trading.getTradeHistory({
           side,
           symbol: symbol.trim().toUpperCase(),
           ...(startDate ? { start_date: startDate } : {}),
@@ -53,7 +38,7 @@ const TradeHistory = ({ refreshKey = 0 }) => {
     return () => {
       active = false;
     };
-  }, [userId, side, symbol, startDate, endDate, refreshKey]);
+  }, [side, symbol, startDate, endDate, refreshKey]);
 
   const totalTraded = trades.reduce(
     (total, trade) => total + Number(trade.total_value || trade.price * trade.quantity || 0),
@@ -114,7 +99,7 @@ const TradeHistory = ({ refreshKey = 0 }) => {
         <>
           <div className="flex items-center justify-between border-b border-line px-4 py-3 text-xs text-muted">
             <span>{trades.length} trades</span>
-            <span>Total traded: {formatCurrency(totalTraded)}</span>
+            <span>Total traded: {formatCoins(totalTraded)}</span>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[760px] text-left text-sm">
@@ -150,10 +135,10 @@ const TradeHistory = ({ refreshKey = 0 }) => {
                       {trade.side}
                     </td>
                     <td className="px-4 py-3 text-right">{trade.quantity}</td>
-                    <td className="px-4 py-3 text-right">{formatCurrency(trade.price)}</td>
-                    <td className="px-4 py-3 text-right">{formatCurrency(trade.total_value)}</td>
+                    <td className="px-4 py-3 text-right">{formatCoins(trade.price)}</td>
+                    <td className="px-4 py-3 text-right">{formatCoins(trade.total_value)}</td>
                     <td className={`px-4 py-3 text-right ${Number(trade.realized_profit) >= 0 ? 'text-positive' : 'text-negative'}`}>
-                      {trade.side === 'sell' ? formatCurrency(trade.realized_profit) : '—'}
+                      {trade.side === 'sell' ? formatCoins(trade.realized_profit) : '—'}
                     </td>
                     <td className="px-4 py-3">
                       <span className="rounded-full border border-line px-2 py-1 text-xs text-muted">

@@ -1,19 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDownRight, ArrowUpRight, Search, Star } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { getApiErrorMessage, market } from '../services/api';
-
-const formatCurrency = (value) =>
-  new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 2,
-  }).format(value);
+import { getApiErrorMessage, MARKET_POLL_INTERVAL_MS, market } from '../services/api';
+import { formatCoins } from '../utils/currency';
+import { formatEventName, formatMarketTimestamp } from '../utils/market';
 
 const Market = () => {
-  const { user } = useAuth();
-  const userId = user?.id ?? user?.user_id;
   const [stocks, setStocks] = useState([]);
   const [watchlist, setWatchlist] = useState([]);
   const [query, setQuery] = useState('');
@@ -30,6 +22,10 @@ const Market = () => {
   const [topLosers, setTopLosers] = useState([]);
   const [mostActive, setMostActive] = useState([]);
   const [marketStatus, setMarketStatus] = useState('Unavailable');
+  const [marketRegime, setMarketRegime] = useState('neutral');
+  const [marketUpdatedAt, setMarketUpdatedAt] = useState(null);
+  const [marketEvents, setMarketEvents] = useState([]);
+  const [engineStatus, setEngineStatus] = useState('not_started');
   const [isSimulated, setIsSimulated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [updatingSymbol, setUpdatingSymbol] = useState('');
@@ -38,13 +34,8 @@ const Market = () => {
   useEffect(() => {
     let active = true;
     const fetchWatchlist = async () => {
-      if (!userId) {
-        setError('Your account could not be identified. Please sign in again.');
-        setLoading(false);
-        return;
-      }
       try {
-        const watchlistResponse = await market.getWatchlist(userId);
+        const watchlistResponse = await market.getWatchlist();
         if (!active) return;
         const watchlistData = Array.isArray(watchlistResponse.data)
           ? watchlistResponse.data
@@ -61,18 +52,22 @@ const Market = () => {
     return () => {
       active = false;
     };
-  }, [userId]);
+  }, []);
 
   useEffect(() => {
     let active = true;
-    const fetchMarket = async () => {
+    let requestId = 0;
+    const fetchMarket = async (initial = false) => {
+      const currentRequestId = ++requestId;
+      if (initial) setLoading(true);
       if (showWatchlist && watchlist.length === 0) {
-        setStocks([]);
-        setTotal(0);
-        setLoading(false);
+        if (active && currentRequestId === requestId) {
+          setStocks([]);
+          setTotal(0);
+          setLoading(false);
+        }
         return;
       }
-      setLoading(true);
       try {
         const response = await market.getStocks({
           q: query.trim(),
@@ -84,7 +79,7 @@ const Market = () => {
           page_size: 50,
           ...(showWatchlist ? { symbols: watchlist.join(',') } : {}),
         });
-        if (!active) return;
+        if (!active || currentRequestId !== requestId) return;
         const payload = response.data;
         setStocks(payload?.stocks || []);
         setTotal(payload?.total || 0);
@@ -96,6 +91,10 @@ const Market = () => {
         setMarketStatus(
           payload?.market_status || payload?.status || 'Unavailable',
         );
+        setMarketRegime(payload?.regime || 'neutral');
+        setMarketUpdatedAt(payload?.last_updated_at || null);
+        setMarketEvents(Array.isArray(payload?.active_events) ? payload.active_events : []);
+        setEngineStatus(payload?.engine_status || 'not_started');
         setIsSimulated(
           Boolean(
             payload?.is_simulated ??
@@ -106,31 +105,35 @@ const Market = () => {
         );
         setError('');
       } catch (requestError) {
-        if (active) {
+        if (active && currentRequestId === requestId) {
           setError(getApiErrorMessage(requestError, 'Unable to load market data.'));
         }
       } finally {
-        if (active) {
+        if (active && initial) {
           setLoading(false);
         }
       }
     };
-    fetchMarket();
+    fetchMarket(true);
+    const poll = window.setInterval(
+      () => fetchMarket(false),
+      MARKET_POLL_INTERVAL_MS,
+    );
     return () => {
       active = false;
+      window.clearInterval(poll);
     };
   }, [query, sector, selectedIndex, sortBy, sortOrder, page, showWatchlist, watchlist]);
 
   const toggleWatchlist = async (symbol) => {
-    if (!userId) return;
     setUpdatingSymbol(symbol);
     setError('');
     try {
       if (watchlist.includes(symbol)) {
-        await market.removeFromWatchlist(userId, symbol);
+        await market.removeFromWatchlist(symbol);
         setWatchlist((current) => current.filter((item) => item !== symbol));
       } else {
-        await market.addToWatchlist(userId, symbol);
+        await market.addToWatchlist(symbol);
         setWatchlist((current) => [...current, symbol]);
       }
     } catch (requestError) {
@@ -151,10 +154,21 @@ const Market = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-2 rounded-full border border-line bg-midnight px-3 py-1.5 text-xs text-muted">
-            <span className="h-1.5 w-1.5 rounded-full bg-gold" />
-            {marketStatus}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-2 rounded-full border border-line bg-midnight px-3 py-1.5 text-xs text-muted">
+              <span className={`h-1.5 w-1.5 rounded-full ${engineStatus === 'running' ? 'bg-positive' : 'bg-gold'}`} />
+              {marketStatus}
+            </span>
+            <span className="rounded-full border border-line bg-midnight px-3 py-1.5 text-xs text-muted">
+              {engineStatus === 'running' ? 'Engine running' : engineStatus === 'stale' ? 'Engine stale' : 'Engine not started'}
+            </span>
+            <span className="rounded-full border border-line bg-midnight px-3 py-1.5 text-xs text-muted">
+              Regime: {marketRegime}
+            </span>
+            <span className="rounded-full border border-line bg-midnight px-3 py-1.5 text-xs text-muted">
+              Updated: {formatMarketTimestamp(marketUpdatedAt)}
+            </span>
+          </div>
           {isSimulated && (
             <span className="rounded-full border border-gold/30 bg-gold/10 px-3 py-1.5 text-xs text-gold-light">
               Simulated prices
@@ -167,6 +181,27 @@ const Market = () => {
         <div role="alert" className="rounded-lg border border-negative/40 bg-negative/10 px-4 py-3 text-sm text-ink">
           {error}
         </div>
+      )}
+
+      {marketEvents.length > 0 && (
+        <section
+          aria-label="Active simulated market events"
+          className="rounded-xl border border-gold/30 bg-gold/5 p-4"
+        >
+          <h3 className="text-sm font-semibold text-gold-light">Active market events</h3>
+          <ul className="mt-2 flex flex-wrap gap-2">
+            {marketEvents.map((event) => (
+              <li
+                key={event.event_id}
+                className="rounded-full border border-line bg-midnight px-3 py-1.5 text-xs text-muted"
+              >
+                {formatEventName(event.event_type)}
+                {event.scope === 'STOCK' ? ` · ${event.symbol}` : ''}
+                {event.scope === 'SECTOR' ? ` · ${event.sector}` : ''}
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {!loading && stocks.length > 0 && (
@@ -276,12 +311,12 @@ const Market = () => {
                       </td>
                       <td className="px-5 py-4 text-muted">{stock.name || stock.company_name || '—'}</td>
                       <td className="px-5 py-4 text-right font-medium">
-                        {formatCurrency(Number(stock.price ?? stock.current_price ?? 0))}
+                        {formatCoins(Number(stock.price ?? stock.current_price ?? 0))}
                       </td>
                       <td className={`px-5 py-4 text-right ${isPositive ? 'text-positive' : 'text-negative'}`}>
                         <span className="inline-flex items-center justify-end gap-1">
                           {isPositive ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}
-                          {formatCurrency(Math.abs(change))} ({percentageChange.toFixed(2)}%)
+                          {formatCoins(Math.abs(change))} ({percentageChange.toFixed(2)}%)
                         </span>
                       </td>
                       <td className="px-5 py-4 text-right text-muted">

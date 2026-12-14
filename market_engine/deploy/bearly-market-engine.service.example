@@ -1,0 +1,21 @@
+[Unit]
+Description=Bearly Trading simulated market engine
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=bearly-trading
+Group=bearly-trading
+WorkingDirectory=/opt/bearly-trading
+EnvironmentFile=/etc/bearly-trading/market-engine.env
+ExecStart=/opt/bearly-trading/.venv/bin/python -m market_engine.app.main
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import crud, database, models, payment_service, schemas
+from app import auth, crud, database, models, payment_service, schemas
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/wallet", tags=["Wallet"])
@@ -85,18 +85,106 @@ def _credit_verified_payment(db, payment, gateway_payment_id):
     }
 
 
+@router.get("/me")
+def get_my_wallet(
+    user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    return crud.get_wallet(db, user.id)
+
+
+@router.post("/me/topups")
+def top_up_my_wallet_disabled(
+    body: schemas.TopUpCreate,
+    user: models.User = Depends(auth.get_current_user),
+):
+    raise HTTPException(
+        status_code=410,
+        detail="Direct wallet top-ups are disabled. Use the verified payment checkout.",
+    )
+
+
+@router.get("/me/transactions")
+def get_my_transactions(
+    user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    return crud.get_wallet_transactions(db, user.id)
+
+
+@router.get("/me/payments")
+def get_my_payments(
+    user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    return _get_payments(user.id, db)
+
+
+@router.post("/me/payments/order")
+def create_my_payment_order(
+    body: schemas.PaymentOrderCreate,
+    idempotency_key: str = Header(None, alias="Idempotency-Key"),
+    user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    return create_payment_order(
+        user.id,
+        body,
+        idempotency_key,
+        user=user,
+        db=db,
+    )
+
+
+@router.post("/me/payments/verify")
+def verify_my_payment(
+    body: schemas.PaymentVerify,
+    user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    return verify_payment(user.id, body, user=user, db=db)
+
+
+@router.post("/me/payments/cancel")
+def cancel_my_payment(
+    body: schemas.PaymentCancel,
+    user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    return cancel_payment(user.id, body, user=user, db=db)
+
+
 @router.get("/{user_id}")
-def get_wallet(user_id: int, db: Session = Depends(database.get_db)):
+def get_wallet(
+    user_id: int,
+    user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    user_id = auth.verify_user_ownership(user_id, user)
     return crud.get_wallet(db, user_id)
 
 
 @router.get("/{user_id}/transactions")
-def get_transactions(user_id: int, db: Session = Depends(database.get_db)):
+def get_transactions(
+    user_id: int,
+    user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    user_id = auth.verify_user_ownership(user_id, user)
     return crud.get_wallet_transactions(db, user_id)
 
 
 @router.get("/{user_id}/payments")
-def get_payments(user_id: int, db: Session = Depends(database.get_db)):
+def get_payments(
+    user_id: int,
+    user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    user_id = auth.verify_user_ownership(user_id, user)
+    return _get_payments(user_id, db)
+
+
+def _get_payments(user_id: int, db: Session):
     payments = (
         db.query(models.WalletPayment)
         .filter_by(user_id=user_id)
@@ -124,8 +212,10 @@ def create_payment_order(
     user_id: int,
     body: schemas.PaymentOrderCreate,
     idempotency_key: str = Header(None, alias="Idempotency-Key"),
+    user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
 ):
+    user_id = auth.verify_user_ownership(user_id, user)
     if not idempotency_key or not 8 <= len(idempotency_key) <= 128:
         raise HTTPException(status_code=400, detail="A unique Idempotency-Key header is required.")
     amount_paise = int(body.amount * 100)
@@ -193,8 +283,10 @@ def create_payment_order(
 def verify_payment(
     user_id: int,
     body: schemas.PaymentVerify,
+    user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
 ):
+    user_id = auth.verify_user_ownership(user_id, user)
     payment = db.query(models.WalletPayment).filter_by(
         user_id=user_id, gateway_order_id=body.order_id
     ).first()
@@ -239,8 +331,10 @@ def verify_payment(
 def cancel_payment(
     user_id: int,
     body: schemas.PaymentCancel,
+    user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
 ):
+    user_id = auth.verify_user_ownership(user_id, user)
     payment = db.query(models.WalletPayment).filter_by(
         user_id=user_id, gateway_order_id=body.order_id
     ).first()
@@ -353,7 +447,12 @@ async def razorpay_webhook(
 
 
 @router.post("/{user_id}/topups")
-def top_up_disabled(user_id: int, body: schemas.TopUpCreate):
+def top_up_disabled(
+    user_id: int,
+    body: schemas.TopUpCreate,
+    user: models.User = Depends(auth.get_current_user),
+):
+    auth.verify_user_ownership(user_id, user)
     raise HTTPException(
         status_code=410,
         detail="Direct wallet top-ups are disabled. Use the verified payment checkout.",

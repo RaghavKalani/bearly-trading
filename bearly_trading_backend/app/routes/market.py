@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from app import database, models
@@ -28,7 +29,61 @@ def _stock_payload(stock):
         "series": stock.series,
         "indices": [],
         "market": "SIMULATED",
-        "market_status": "SIMULATED SESSION",
+        "market_status": "SIMULATED MARKET · 24/7",
+        "last_updated_at": (
+            stock.last_price_updated_at.isoformat()
+            if stock.last_price_updated_at
+            else None
+        ),
+    }
+
+
+def _market_state_payload(db):
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    state = db.get(models.MarketState, 1)
+    latest_cycle = (
+        db.query(models.MarketCycle)
+        .order_by(models.MarketCycle.timestamp.desc())
+        .first()
+    )
+    updated_at = latest_cycle.timestamp if latest_cycle else None
+    age_seconds = (now - updated_at).total_seconds() if updated_at else None
+    cycle_seconds = state.cycle_interval_seconds if state else 5
+    if latest_cycle and age_seconds <= cycle_seconds * 2:
+        engine_status = "running"
+    elif latest_cycle:
+        engine_status = "stale"
+    else:
+        engine_status = "not_started"
+    active_events = (
+        db.query(models.MarketEvent)
+        .filter(
+            models.MarketEvent.status == "active",
+            models.MarketEvent.expires_at > now,
+        )
+        .order_by(models.MarketEvent.starts_at)
+        .all()
+    )
+    return {
+        "label": "SIMULATED MARKET · 24/7",
+        "market": "SIMULATED",
+        "engine_status": engine_status,
+        "regime": state.regime if state else "neutral",
+        "last_updated_at": updated_at.isoformat() if updated_at else None,
+        "active_events": [
+            {
+                "event_id": event.event_id,
+                "event_type": event.event_type,
+                "scope": event.scope,
+                "symbol": event.symbol,
+                "sector": event.sector,
+                "direction": event.direction,
+                "magnitude": event.magnitude,
+                "starts_at": event.starts_at.isoformat(),
+                "expires_at": event.expires_at.isoformat(),
+            }
+            for event in active_events
+        ],
     }
 
 
@@ -46,6 +101,11 @@ def _add_memberships(db, stocks):
     for stock in stocks:
         stock["indices"] = sorted(by_symbol.get(stock["symbol"], []))
     return stocks
+
+
+@router.get("/status")
+def get_market_status(db: Session = Depends(database.get_db)):
+    return _market_state_payload(db)
 
 
 @router.get("/stocks")
@@ -124,9 +184,10 @@ def get_stocks(
         .order_by(models.StockIndexMembership.index_code)
         .all()
     ]
+    market_state = _market_state_payload(db)
     return {
-        "label": "Simulated OHLC market data - not live prices",
-        "market_status": "SIMULATED SESSION",
+        **market_state,
+        "market_status": market_state["label"],
         "stocks": stocks,
         "total": total,
         "page": page,
@@ -153,22 +214,73 @@ def get_stock(
     timeframe = timeframe.upper()
     if timeframe not in allowed:
         raise HTTPException(status_code=400, detail="Invalid timeframe")
-    limit = {"1D": 1, "1W": 7, "1M": 30, "3M": 90, "6M": 180, "1Y": 365, "ALL": 365}[timeframe]
-    candles = (
+    timeframe_config = {
+        "1D": ("1M", 1440),
+        "1W": ("5M", 2016),
+        "1M": ("1H", 744),
+        "3M": ("4H", 540),
+        "6M": ("1D_SIM", 180),
+        "1Y": ("1D_SIM", 365),
+        "ALL": ("1D_SIM", 365),
+    }
+    candle_timeframe, limit = timeframe_config[timeframe]
+    candle_query = (
         db.query(models.MarketCandle)
-        .filter_by(symbol=symbol, timeframe="1D")
+        .filter_by(symbol=symbol, timeframe=candle_timeframe)
         .order_by(models.MarketCandle.timestamp.desc())
         .limit(limit)
-        .all()
     )
+    candles = candle_query.all()
+    history_interval = candle_timeframe
+    history_source = "SIMULATED" if candles else None
+    if not candles and timeframe in {"1W", "1M", "3M"}:
+        fallback_limit = {
+            "1W": 10080,
+            "1M": 43200,
+            "3M": 129600,
+        }[timeframe]
+        candles = (
+            db.query(models.MarketCandle)
+            .filter_by(symbol=symbol, timeframe="1M")
+            .order_by(models.MarketCandle.timestamp.desc())
+            .limit(fallback_limit)
+            .all()
+        )
+        if candles:
+            history_interval = "1M"
+            history_source = "SIMULATED"
+    if not candles:
+        daily_limits = {
+            "1D": 1,
+            "1W": 7,
+            "1M": 31,
+            "3M": 92,
+            "6M": 183,
+            "1Y": 365,
+            "ALL": 365,
+        }
+        candles = (
+            db.query(models.MarketCandle)
+            .filter_by(symbol=symbol, timeframe="1D")
+            .order_by(models.MarketCandle.timestamp.desc())
+            .limit(daily_limits[timeframe])
+            .all()
+        )
+        if candles:
+            history_interval = "1D"
+            history_source = "LEGACY_SEEDED"
     candles.reverse()
     payload = _stock_payload(stock)
     _add_memberships(db, [payload])
+    market_state = _market_state_payload(db)
     return {
         **payload,
+        **market_state,
+        "market_status": market_state["label"],
         "simulated": True,
         "timeframe": timeframe,
-        "label": "Simulated OHLC market data - not live prices",
+        "history_interval": history_interval,
+        "history_source": history_source,
         "history": [
             {
                 "timestamp": candle.timestamp.isoformat(),

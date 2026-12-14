@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   Home,
@@ -10,6 +10,7 @@ import {
   LineChart,
   Wallet,
   Award,
+  Settings,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import BearLogo from './BearLogo';
@@ -23,11 +24,22 @@ const menuItems = [
   { name: 'Learning', path: '/learning', icon: BookOpen },
   { name: 'Leaderboard', path: '/leaderboard', icon: Trophy },
   { name: 'Achievements', path: '/achievements', icon: Award },
+  { name: 'Settings', path: '/settings', icon: Settings },
 ];
 
 const Sidebar = ({ isOpen = false, onClose = () => {} }) => {
   const location = useLocation();
-  const { logout, isGuestMode } = useAuth();
+  const { logout } = useAuth();
+  const [logoutError, setLogoutError] = useState('');
+
+  const handleLogout = async () => {
+    setLogoutError('');
+    try {
+      await logout();
+    } catch (error) {
+      setLogoutError(error.message || 'Unable to sign out.');
+    }
+  };
 
   return (
     <>
@@ -47,11 +59,8 @@ const Sidebar = ({ isOpen = false, onClose = () => {} }) => {
         <div className="flex h-[76px] items-center gap-3 border-b border-line px-5">
           <BearLogo className="h-12 w-12 shrink-0" />
           <div className="min-w-0">
-            <p className="truncate text-base font-semibold tracking-tight text-ink">
+            <p className="truncate text-lg font-semibold tracking-tight text-ink">
               Bearly Trading
-            </p>
-            <p className="mt-0.5 text-[11px] uppercase tracking-[0.16em] text-gold">
-              Paper markets
             </p>
           </div>
         </div>
@@ -93,18 +102,21 @@ const Sidebar = ({ isOpen = false, onClose = () => {} }) => {
           </ul>
         </nav>
 
-        {!isGuestMode && (
-          <div className="border-t border-line p-3">
+        <div className="border-t border-line p-3">
+          {logoutError && (
+            <p role="alert" className="mb-2 rounded-md bg-negative/10 px-2 py-2 text-xs text-ink">
+              {logoutError}
+            </p>
+          )}
             <button
               type="button"
-              onClick={logout}
+              onClick={handleLogout}
               className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-muted transition-colors hover:bg-panel hover:text-ink"
             >
               <LogOut size={18} strokeWidth={1.8} />
               <span>Sign out</span>
             </button>
-          </div>
-        )}
+        </div>
       </aside>
     </>
   );

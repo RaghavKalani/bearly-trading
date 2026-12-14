@@ -1,19 +1,96 @@
 from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, UniqueConstraint, Text, JSON
 from sqlalchemy.orm import relationship
 from datetime import datetime
+from uuid import uuid4
 from app.database import Base
 
 class User(Base):
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True, index=True)
+    public_id = Column(String(36), unique=True, nullable=False, default=lambda: str(uuid4()))
     username = Column(String, unique=True, nullable=False)
     email = Column(String, unique=True, nullable=False, index=True)
-    hashed_password = Column(String, nullable=True)  # Nullable for Google OAuth users
+    normalized_email = Column(String, unique=True, nullable=False, index=True)
+    full_name = Column(String, nullable=False, default="")
+    password_hash = Column(String, nullable=True)
+    account_status = Column(String, nullable=False, default="active")
+    email_verified = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, nullable=True, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=True, default=datetime.utcnow, onupdate=datetime.utcnow)
+    last_login_at = Column(DateTime, nullable=True)
+    hashed_password = Column(String, nullable=True)  # Legacy hashes are upgraded on successful login.
     google_id = Column(String, unique=True, nullable=True, index=True)  # Google OAuth ID
 
     trades = relationship("Trade", back_populates="user")
     wallet = relationship("Wallet", back_populates="user", uselist=False)
+
+
+class UserProfile(Base):
+    __tablename__ = "user_profiles"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), unique=True, nullable=False, index=True)
+    display_name = Column(String, nullable=False)
+    profile_picture = Column(String, nullable=True)
+    bio = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    csrf_token_hash = Column(String(64), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    last_activity_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    revoked_at = Column(DateTime, nullable=True)
+    user_agent = Column(Text, nullable=True)
+    ip_address = Column(String(64), nullable=True)
+
+
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_tokens"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    used_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class EmailVerificationToken(Base):
+    __tablename__ = "email_verification_tokens"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    used_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class AuthLoginAttempt(Base):
+    __tablename__ = "auth_login_attempts"
+
+    id = Column(Integer, primary_key=True)
+    identifier_hash = Column(String(64), nullable=False, index=True)
+    attempted_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
+class AccountDeletionRequest(Base):
+    __tablename__ = "account_deletion_requests"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    status = Column(String, nullable=False, default="pending")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    resolved_at = Column(DateTime, nullable=True)
 
 
 class Trade(Base):
@@ -130,6 +207,16 @@ class MarketInstrument(Base):
     stock_master_source = Column(String, nullable=False, default="legacy_seed")
     source_updated_at = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow)
+    isin = Column(String(12), nullable=True)
+    reference_close = Column(Float, nullable=True)
+    reference_close_at = Column(DateTime, nullable=True)
+    reference_market_cap = Column(Float, nullable=True)
+    shares_outstanding = Column(Float, nullable=True)
+    reference_status = Column(String, nullable=True)
+    reference_updated_at = Column(DateTime, nullable=True)
+    simulated_market_cap = Column(Float, nullable=True)
+    market_momentum = Column(Float, nullable=False, default=0.0)
+    last_price_updated_at = Column(DateTime, nullable=True)
 
 
 class StockIndexMembership(Base):
@@ -153,6 +240,77 @@ class MarketCandle(Base):
     low = Column(Float, nullable=False)
     close = Column(Float, nullable=False)
     volume = Column(Integer, nullable=False)
+
+
+class MarketState(Base):
+    __tablename__ = "market_engine_state"
+    id = Column(Integer, primary_key=True)
+    regime = Column(String, nullable=False, default="neutral")
+    cycle_interval_seconds = Column(Integer, nullable=False, default=5)
+    market_momentum = Column(Float, nullable=False, default=0.0)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    reference_sync_last_at = Column(DateTime, nullable=True)
+    reference_sync_last_attempt_at = Column(DateTime, nullable=True)
+    last_candle_aggregation_at = Column(DateTime, nullable=True)
+
+
+class MarketCycle(Base):
+    __tablename__ = "market_engine_cycles"
+    cycle_id = Column(String(64), primary_key=True)
+    timestamp = Column(DateTime, nullable=False, index=True)
+    regime = Column(String, nullable=False)
+    market_return = Column(Float, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class MarketEvent(Base):
+    __tablename__ = "market_engine_events"
+    event_id = Column(String(36), primary_key=True)
+    event_type = Column(String, nullable=False)
+    scope = Column(String, nullable=False)
+    symbol = Column(String, nullable=True)
+    sector = Column(String, nullable=True)
+    direction = Column(Integer, nullable=False)
+    magnitude = Column(Float, nullable=False)
+    sensitivity = Column(Float, nullable=False, default=1.0)
+    starts_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    status = Column(String, nullable=False, default="active")
+
+
+class MarketEventApplication(Base):
+    __tablename__ = "market_engine_event_applications"
+    event_id = Column(
+        String(36),
+        ForeignKey("market_engine_events.event_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    cycle_id = Column(
+        String(64),
+        ForeignKey("market_engine_cycles.cycle_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    applied_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class MarketEngineLease(Base):
+    __tablename__ = "market_engine_leases"
+    lease_name = Column(String(64), primary_key=True)
+    owner_id = Column(String(36), nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class MarketEngineLeaseHeartbeat(Base):
+    __tablename__ = "market_engine_lease_heartbeats"
+    lease_name = Column(
+        String(64),
+        ForeignKey("market_engine_leases.lease_name", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    owner_id = Column(String(36), nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
 class LearningModule(Base):

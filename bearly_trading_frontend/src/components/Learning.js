@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, BookOpen, Check, Clock3 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
 import { getApiErrorMessage, learning } from '../services/api';
 
 const moduleKey = (module) => String(module.id ?? module.slug ?? module.title);
@@ -10,8 +9,6 @@ const lessonKey = (lesson, module, index) =>
 
 const Learning = () => {
   const { moduleId } = useParams();
-  const { user } = useAuth();
-  const userId = user?.id ?? user?.user_id;
   const [modules, setModules] = useState([]);
   const [completedLessons, setCompletedLessons] = useState([]);
   const [moduleProgress, setModuleProgress] = useState([]);
@@ -49,12 +46,11 @@ const Learning = () => {
 
   useEffect(() => {
     let active = true;
-    if (!userId) return () => { active = false; };
 
     const fetchProgress = async () => {
       setProgressLoading(true);
       try {
-        const response = await learning.getProgress(userId);
+        const response = await learning.getProgress();
         if (active) {
           const records = normalizeProgress(response.data);
           setModuleProgress(records);
@@ -75,7 +71,7 @@ const Learning = () => {
     return () => {
       active = false;
     };
-  }, [userId]);
+  }, []);
 
   const selectedModule = useMemo(
     () => modules.find((item) => moduleKey(item) === String(moduleId)),
@@ -88,15 +84,15 @@ const Learning = () => {
 
   const markLessonComplete = async (lesson, index) => {
     const id = lessonKey(lesson, selectedModule, index);
-    if (!userId || completedLessons.includes(id)) return;
+    if (completedLessons.includes(id)) return;
     setSavingLesson(id);
     setNotice('');
     setProgressError('');
     try {
-      const response = await learning.completeLesson(userId, id);
+      const response = await learning.completeLesson(id);
       setCompletedLessons((current) => [...new Set([...current, id])]);
       try {
-        const progressResponse = await learning.getProgress(userId);
+        const progressResponse = await learning.getProgress();
         const records = normalizeProgress(progressResponse.data);
         setModuleProgress(records);
         setCompletedLessons(records.flatMap((record) => record.completed_lesson_ids || []));

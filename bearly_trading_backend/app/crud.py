@@ -1,75 +1,8 @@
-import secrets
 from sqlalchemy.orm import Session
-from sqlalchemy.exc import IntegrityError
 from app import models, schemas
-from passlib.context import CryptContext
 from fastapi import HTTPException
 import yfinance as yf
-from datetime import datetime
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-def get_user_by_email(db: Session, email: str):
-    return db.query(models.User).filter(models.User.email == email).first()
-
-def get_user_by_google_id(db: Session, google_id: str):
-    return db.query(models.User).filter(models.User.google_id == google_id).first()
-
-def get_user_by_username(db: Session, username: str):
-    return db.query(models.User).filter(models.User.username == username).first()
-
-def get_or_create_guest_user(db: Session):
-    email = "guest@bearly-trading.local"
-    user = get_user_by_email(db, email)
-    if user:
-        return user
-
-    user = models.User(
-        username="demo_guest",
-        email=email,
-        hashed_password=pwd_context.hash(secrets.token_urlsafe(32)),
-    )
-    db.add(user)
-    db.flush()
-    initialize_user(db, user)
-    db.commit()
-    db.refresh(user)
-    return user
-
-def create_user(db: Session, user: schemas.UserCreate):
-    hashed_password = pwd_context.hash(user.password)
-    db_user = models.User(username=user.username, email=user.email, hashed_password=hashed_password)
-    db.add(db_user)
-    db.flush()
-    initialize_user(db, db_user)
-    db.commit()
-    db.refresh(db_user)
-    return db_user
-
-def create_google_user(db: Session, email: str, username: str, google_id: str):
-    """Create a new user from Google OAuth"""
-    db_user = models.User(
-        username=username,
-        email=email,
-        google_id=google_id,
-        hashed_password=pwd_context.hash(secrets.token_urlsafe(32))
-    )
-    db.add(db_user)
-    db.flush()
-    initialize_user(db, db_user)
-    db.commit()
-    db.refresh(db_user)
-    return db_user
-
-def verify_password(plain_password, hashed_password):
-    return pwd_context.verify(plain_password, hashed_password)
-
-def verify_user(db: Session, email: str, password: str):
-    """Verify user credentials for traditional login"""
-    user = get_user_by_email(db, email)
-    if user and user.hashed_password and verify_password(password, user.hashed_password):
-        return user
-    return None
+from datetime import datetime, timedelta
 
 def initialize_user(db: Session, user):
     wallet = db.query(models.Wallet).filter_by(user_id=user.id).first()
@@ -88,17 +21,59 @@ def initialize_user(db: Session, user):
     return wallet
 
 def ensure_user_achievements(db: Session, user_id: int):
-    for definition in db.query(models.Achievement).all():
-        if not db.query(models.UserAchievement).filter_by(
-            user_id=user_id, achievement_id=definition.id
-        ).first():
-            db.add(models.UserAchievement(user_id=user_id, achievement_id=definition.id))
+    achievement_ids = {
+        row[0] for row in db.query(models.Achievement.id).all()
+    }
+    existing_ids = {
+        row[0]
+        for row in db.query(models.UserAchievement.achievement_id)
+        .filter_by(user_id=user_id)
+        .all()
+    }
+    for achievement_id in achievement_ids - existing_ids:
+        db.add(models.UserAchievement(
+            user_id=user_id,
+            achievement_id=achievement_id,
+        ))
 
 def get_market_price(db: Session, symbol: str):
     instrument = db.query(models.MarketInstrument).filter_by(symbol=symbol.upper()).first()
     if not instrument:
         raise HTTPException(status_code=404, detail="Unknown simulated stock symbol")
     return float(instrument.current_price)
+
+
+def _simulated_daily_baseline(db: Session, symbol: str, now=None):
+    now = now or datetime.utcnow()
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    current_day = (
+        db.query(models.MarketCandle)
+        .filter(
+            models.MarketCandle.symbol == symbol,
+            models.MarketCandle.timeframe == "1D_SIM",
+            models.MarketCandle.timestamp >= day_start,
+            models.MarketCandle.timestamp <= now,
+        )
+        .order_by(models.MarketCandle.timestamp.desc())
+        .first()
+    )
+    if current_day:
+        return current_day.open
+
+    previous_day_start = day_start - timedelta(days=1)
+    previous_day = (
+        db.query(models.MarketCandle)
+        .filter(
+            models.MarketCandle.symbol == symbol,
+            models.MarketCandle.timeframe == "1D_SIM",
+            models.MarketCandle.timestamp >= previous_day_start,
+            models.MarketCandle.timestamp < day_start,
+        )
+        .order_by(models.MarketCandle.timestamp.desc())
+        .first()
+    )
+    return previous_day.close if previous_day else None
+
 
 def snapshot_portfolio(db: Session, user_id: int):
     wallet = db.query(models.Wallet).filter_by(user_id=user_id).first()
@@ -120,7 +95,12 @@ def execute_trade(db: Session, user_id: int, trade: schemas.TradeCreate):
     if trade.order_type.lower() == "limit" and (trade.limit_price is None or trade.limit_price <= 0):
         raise HTTPException(status_code=400, detail="A positive limit_price is required")
 
-    instrument = db.query(models.MarketInstrument).filter_by(symbol=symbol).first()
+    instrument = (
+        db.query(models.MarketInstrument)
+        .filter_by(symbol=symbol)
+        .with_for_update()
+        .first()
+    )
     if not instrument:
         raise HTTPException(status_code=404, detail="Unknown stock symbol.")
     if not instrument.trading_eligible:
@@ -303,7 +283,8 @@ def get_wallet(db: Session, user_id: int):
         user_id=user_id, trade_type="sell").all())
     total_profit_loss = round(portfolio_value - 100000.0 - wallet.total_added, 2)
 
-    today = datetime.utcnow().date()
+    now = datetime.utcnow()
+    today = now.date()
     today_sells = db.query(models.Trade).filter(
         models.Trade.user_id == user_id,
         models.Trade.trade_type == "sell",
@@ -315,28 +296,25 @@ def get_wallet(db: Session, user_id: int):
     )
     held_shares = db.query(models.Holding).filter_by(user_id=user_id).all()
     held_daily_change = 0.0
-    daily_change_available = bool(held_shares or today_realized)
+    daily_change_available = bool(held_shares)
     if held_shares:
-        daily_change_available = True
         for holding in held_shares:
-            previous = db.query(models.MarketCandle).filter_by(
-                symbol=holding.symbol, timeframe="1D"
-            ).order_by(models.MarketCandle.timestamp.desc()).first()
-            if not previous:
+            baseline = _simulated_daily_baseline(db, holding.symbol, now)
+            if baseline is None:
                 daily_change_available = False
                 break
             current_price = get_market_price(db, holding.symbol)
-            held_daily_change += holding.quantity * (current_price - previous.close)
-    if not held_shares and not any(
-        trade.timestamp and trade.timestamp.date() == today
-        for trade in today_sells
-    ):
-        daily_change_available = False
-    daily_profit_loss = (
-        round(held_daily_change + today_realized, 2)
-        if daily_change_available
-        else None
-    )
+            held_daily_change += holding.quantity * (current_price - baseline)
+    if held_shares:
+        daily_profit_loss = (
+            round(held_daily_change + today_realized, 2)
+            if daily_change_available
+            else None
+        )
+    elif today_sells:
+        daily_profit_loss = round(today_realized, 2)
+    else:
+        daily_profit_loss = None
     return {
         "user_id": user_id,
         "available_cash": round(wallet.available_cash, 2),
@@ -349,8 +327,8 @@ def get_wallet(db: Session, user_id: int):
         "daily_profit_loss": daily_profit_loss,
         "initial_grant_received": wallet.initial_grant_received,
         "initial_grant_amount": 100000.0,
-        "currency": "INR",
-        "label": "Simulated virtual currency"
+        "currency": "COINS",
+        "label": "Virtual in-app simulation units"
     }
 
 def get_wallet_transactions(db: Session, user_id: int):
@@ -573,22 +551,73 @@ def evaluate_achievements(db: Session, user_id: int):
 
 def get_leaderboard(db: Session):
     leaderboard = []
-    for user in db.query(models.User).all():
-        wallet = db.query(models.Wallet).filter_by(user_id=user.id).first()
-        net_worth = get_portfolio_value(db, user.id)
+    users = db.query(models.User).all()
+    user_ids = [user.id for user in users]
+    wallets = {
+        wallet.user_id: wallet
+        for wallet in db.query(models.Wallet)
+        .filter(models.Wallet.user_id.in_(user_ids))
+        .all()
+    } if user_ids else {}
+    holdings_by_user = {}
+    user_holdings = (
+        db.query(models.Holding)
+        .filter(models.Holding.user_id.in_(user_ids))
+        .all()
+        if user_ids
+        else []
+    )
+    for holding in user_holdings:
+        holdings_by_user.setdefault(holding.user_id, []).append(holding)
+
+    bots = db.query(models.TradingBot).order_by(models.TradingBot.id).all()
+    bot_ids = [bot.id for bot in bots]
+    bot_holdings_by_id = {}
+    bot_holdings = (
+        db.query(models.BotHolding)
+        .filter(models.BotHolding.bot_id.in_(bot_ids))
+        .all()
+        if bot_ids
+        else []
+    )
+    for holding in bot_holdings:
+        bot_holdings_by_id.setdefault(holding.bot_id, []).append(holding)
+
+    symbols = {
+        holding.symbol
+        for holding in [*user_holdings, *bot_holdings]
+    }
+    prices = {
+        symbol: float(price)
+        for symbol, price in db.query(
+            models.MarketInstrument.symbol,
+            models.MarketInstrument.current_price,
+        ).filter(models.MarketInstrument.symbol.in_(symbols)).all()
+    } if symbols else {}
+
+    def price_for(symbol):
+        if symbol not in prices:
+            raise HTTPException(status_code=404, detail="Unknown simulated stock symbol")
+        return prices[symbol]
+
+    for user in users:
+        wallet = wallets.get(user.id)
+        net_worth = wallet.available_cash if wallet else 0.0
+        for holding in holdings_by_user.get(user.id, []):
+            net_worth += holding.quantity * price_for(holding.symbol)
         starting = 100000.0 + (wallet.total_added if wallet else 0.0)
         profit = net_worth - starting
         leaderboard.append({
-            "user_id": user.id, "username": user.username, "display_name": user.username,
+            "user_id": user.public_id, "username": user.username, "display_name": user.username,
             "avatar": "/avatars/player.png", "is_bot": False,
             "portfolio_value": round(net_worth, 2), "starting_capital": starting,
             "total_profit_loss": round(profit, 2),
             "percent_return": round(profit * 100.0 / starting, 2),
         })
-    for bot in db.query(models.TradingBot).order_by(models.TradingBot.id).all():
+    for bot in bots:
         value = bot.available_cash
-        for holding in db.query(models.BotHolding).filter_by(bot_id=bot.id).all():
-            value += holding.quantity * get_market_price(db, holding.symbol)
+        for holding in bot_holdings_by_id.get(bot.id, []):
+            value += holding.quantity * price_for(holding.symbol)
         profit = value - bot.starting_cash
         leaderboard.append({
             "user_id": None, "bot_id": bot.id, "username": bot.username,
@@ -614,6 +643,7 @@ def run_bot_cycle(db: Session, cycle_key: str):
             db.query(models.MarketInstrument)
             .filter(models.MarketInstrument.trading_eligible.is_(True))
             .order_by(models.MarketInstrument.symbol)
+            .with_for_update()
             .all()
         )
         if not instruments:

@@ -1,17 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { getApiErrorMessage, market, portfolio, trading, wallet } from '../services/api';
-import { useAuth } from '../context/AuthContext';
+import {
+  getApiErrorMessage,
+  MARKET_POLL_INTERVAL_MS,
+  market,
+  portfolio,
+  trading,
+  wallet,
+} from '../services/api';
 import TradeHistory from './TradeHistory';
-
-const formatCurrency = (value) =>
-  new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 2,
-  }).format(Number(value || 0));
+import CoinAmount from './CoinAmount';
+import { formatCoins } from '../utils/currency';
 
 const Trading = () => {
-  const { user } = useAuth();
   const [orderData, setOrderData] = useState({
     symbol: '',
     quantity: '',
@@ -24,7 +24,6 @@ const Trading = () => {
   const [holdings, setHoldings] = useState([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const idempotencyKey = useRef(null);
-  const userId = user?.id ?? user?.user_id;
   const selectedStock = stockOptions.find(
     (stock) => stock.symbol === orderData.symbol.trim().toUpperCase(),
   );
@@ -32,7 +31,9 @@ const Trading = () => {
 
   useEffect(() => {
     let active = true;
-    const timer = setTimeout(async () => {
+    let requestId = 0;
+    const fetchStocks = async () => {
+      const currentRequestId = ++requestId;
       try {
         const response = await market.getStocks({
           q: orderData.symbol.trim(),
@@ -41,44 +42,50 @@ const Trading = () => {
           sort_by: 'symbol',
           order: 'asc',
         });
-        if (active) setStockOptions(response.data?.stocks || []);
+        if (active && currentRequestId === requestId) {
+          setStockOptions(response.data?.stocks || []);
+        }
       } catch (requestError) {
-        if (active) {
+        if (active && currentRequestId === requestId) {
           setError(getApiErrorMessage(requestError, 'Unable to search the stock universe.'));
         }
       }
-    }, 250);
+    };
+    const timer = window.setTimeout(fetchStocks, 250);
+    const poll = window.setInterval(fetchStocks, MARKET_POLL_INTERVAL_MS);
     return () => {
       active = false;
-      clearTimeout(timer);
+      window.clearTimeout(timer);
+      window.clearInterval(poll);
     };
   }, [orderData.symbol]);
 
   useEffect(() => {
     let active = true;
-    if (!userId) return () => { active = false; };
-    Promise.allSettled([wallet.getWallet(userId), portfolio.getPortfolio(userId)])
-      .then(([walletResult, holdingsResult]) => {
-        if (!active) return;
+    const fetchAccount = async () => {
+      const [walletResult, holdingsResult] = await Promise.allSettled([
+        wallet.getWallet(),
+        portfolio.getPortfolio(),
+      ]);
+      if (active) {
         if (walletResult.status === 'fulfilled') setAccount(walletResult.value.data);
         if (holdingsResult.status === 'fulfilled') {
           setHoldings(Array.isArray(holdingsResult.value.data) ? holdingsResult.value.data : []);
         }
-      });
+      }
+    };
+    fetchAccount();
+    const poll = window.setInterval(fetchAccount, MARKET_POLL_INTERVAL_MS);
     return () => {
       active = false;
+      window.clearInterval(poll);
     };
-  }, [userId, refreshKey]);
+  }, [refreshKey]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
     setSuccess('');
-
-    if (!user?.id && !user?.user_id) {
-      setError('Your account could not be identified. Please sign in again.');
-      return;
-    }
 
     const shareCount = Number(orderData.quantity);
     if (!Number.isInteger(shareCount) || shareCount <= 0) {
@@ -92,7 +99,7 @@ const Trading = () => {
 
     try {
       idempotencyKey.current ||= window.crypto.randomUUID();
-      await trading.executeTrade(userId, {
+      await trading.executeTrade({
         symbol: selectedStock.symbol,
         quantity: shareCount,
         trade_type: orderData.side,
@@ -162,7 +169,7 @@ const Trading = () => {
               )}
               {selectedStock && (
                 <p className="mt-2 text-xs text-muted">
-                  {selectedStock.name} · {selectedStock.sector} · {formatCurrency(selectedStock.current_price)}
+                  {selectedStock.name} · {selectedStock.sector} · {formatCoins(selectedStock.current_price)}
                 </p>
               )}
             </div>
@@ -191,11 +198,11 @@ const Trading = () => {
             <div className="rounded-lg border border-line bg-midnight p-3 text-sm">
               <p className="text-xs text-muted">Available virtual cash</p>
               <p className="mt-1 font-medium">
-                {account ? formatCurrency(account.available_cash) : 'Loading account…'}
+                {account ? <CoinAmount value={account.available_cash} /> : 'Loading account…'}
               </p>
               <p className="mt-3 text-xs text-muted">Estimated order value</p>
               <p className="mt-1 font-medium text-gold-light">
-                {selectedStock && quantity > 0 ? formatCurrency(selectedStock.current_price * quantity) : '—'}
+                {selectedStock && quantity > 0 ? <CoinAmount value={selectedStock.current_price * quantity} /> : '—'}
               </p>
               <p className="mt-3 text-xs text-muted">
                 Current holding: {holdings.find((holding) => holding.symbol === selectedStock?.symbol)?.quantity || 0} shares

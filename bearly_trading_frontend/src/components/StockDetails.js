@@ -11,23 +11,23 @@ import {
 } from 'recharts';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowDownRight, ArrowLeft, ArrowUpRight, Star } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { getApiErrorMessage, market, portfolio, trading, wallet } from '../services/api';
+import {
+  getApiErrorMessage,
+  MARKET_POLL_INTERVAL_MS,
+  market,
+  portfolio,
+  trading,
+  wallet,
+} from '../services/api';
+import CoinAmount from './CoinAmount';
+import { formatCoinNumber, formatCoins } from '../utils/currency';
+import { formatEventName, formatMarketTimestamp } from '../utils/market';
 
 const timeframes = ['1D', '1W', '1M', '3M', '6M', '1Y', 'ALL'];
-
-const formatCurrency = (value) =>
-  new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 2,
-  }).format(value);
 
 const StockDetails = () => {
   const { symbol = '' } = useParams();
   const normalizedSymbol = decodeURIComponent(symbol).toUpperCase();
-  const { user } = useAuth();
-  const userId = user?.id ?? user?.user_id;
   const [timeframe, setTimeframe] = useState('1D');
   const [stock, setStock] = useState(null);
   const [watchlist, setWatchlist] = useState([]);
@@ -44,35 +44,41 @@ const StockDetails = () => {
 
   useEffect(() => {
     let active = true;
-    const fetchStock = async () => {
-      setLoading(true);
+    let requestId = 0;
+    const fetchStock = async (initial = false) => {
+      const currentRequestId = ++requestId;
+      if (initial) setLoading(true);
       try {
         const response = await market.getStock(normalizedSymbol, timeframe);
-        if (active) {
+        if (active && currentRequestId === requestId) {
           setStock(response.data?.stock || response.data);
           setError('');
         }
       } catch (requestError) {
-        if (active) {
+        if (active && currentRequestId === requestId) {
           setError(getApiErrorMessage(requestError, 'Unable to load stock details.'));
         }
       } finally {
-        if (active) {
+        if (active && initial) {
           setLoading(false);
         }
       }
     };
-    fetchStock();
+    fetchStock(true);
+    const poll = window.setInterval(
+      () => fetchStock(false),
+      MARKET_POLL_INTERVAL_MS,
+    );
     return () => {
       active = false;
+      window.clearInterval(poll);
     };
   }, [normalizedSymbol, timeframe]);
 
   useEffect(() => {
     let active = true;
-    if (!userId) return () => { active = false; };
     market
-      .getWatchlist(userId)
+      .getWatchlist()
       .then((response) => {
         if (active) {
           const items = Array.isArray(response.data) ? response.data : response.data?.items || [];
@@ -87,23 +93,31 @@ const StockDetails = () => {
     return () => {
       active = false;
     };
-  }, [userId]);
+  }, []);
 
   useEffect(() => {
     let active = true;
-    if (!userId) return () => { active = false; };
-    Promise.allSettled([wallet.getWallet(userId), portfolio.getPortfolio(userId)])
-      .then(([walletResult, holdingsResult]) => {
-        if (!active) return;
+    let requestId = 0;
+    const refreshAccount = async () => {
+      const currentRequestId = ++requestId;
+      const [walletResult, holdingsResult] = await Promise.allSettled([
+        wallet.getWallet(),
+        portfolio.getPortfolio(),
+      ]);
+      if (active && currentRequestId === requestId) {
         if (walletResult.status === 'fulfilled') setAccount(walletResult.value.data);
         if (holdingsResult.status === 'fulfilled') {
           setHoldings(Array.isArray(holdingsResult.value.data) ? holdingsResult.value.data : []);
         }
-      });
+      }
+    };
+    refreshAccount();
+    const poll = window.setInterval(refreshAccount, MARKET_POLL_INTERVAL_MS);
     return () => {
       active = false;
+      window.clearInterval(poll);
     };
-  }, [userId, accountRefresh]);
+  }, [accountRefresh]);
 
   const history = useMemo(() => {
     const records = stock?.history || stock?.candles || stock?.prices || [];
@@ -127,17 +141,13 @@ const StockDetails = () => {
   const isWatched = watchlist.includes(normalizedSymbol);
 
   const toggleWatchlist = async () => {
-    if (!userId) {
-      setError('Your account could not be identified. Please sign in again.');
-      return;
-    }
     setError('');
     try {
       if (isWatched) {
-        await market.removeFromWatchlist(userId, normalizedSymbol);
+        await market.removeFromWatchlist(normalizedSymbol);
         setWatchlist((current) => current.filter((item) => item !== normalizedSymbol));
       } else {
-        await market.addToWatchlist(userId, normalizedSymbol);
+        await market.addToWatchlist(normalizedSymbol);
         setWatchlist((current) => [...current, normalizedSymbol]);
       }
     } catch (requestError) {
@@ -154,14 +164,10 @@ const StockDetails = () => {
       setError('Enter a positive whole-number quantity.');
       return;
     }
-    if (!userId) {
-      setError('Your account could not be identified. Please sign in again.');
-      return;
-    }
     setSubmitting(true);
     try {
       idempotencyKey.current ||= window.crypto.randomUUID();
-      await trading.executeTrade(userId, {
+      await trading.executeTrade({
         symbol: normalizedSymbol,
         quantity: shareCount,
         trade_type: side,
@@ -208,16 +214,24 @@ const StockDetails = () => {
           <p className="mt-2 text-sm text-muted">
             {stock?.sector || stock?.exchange || 'Stock details'}
             {(stock?.simulated || stock?.is_simulated || stock?.market === 'SIMULATED') &&
-              ' · Simulated market data'}
+              ' · SIMULATED MARKET · 24/7'}
           </p>
+          <p className="mt-1 text-xs text-muted">
+            Regime: {stock?.regime || 'neutral'} · Updated: {formatMarketTimestamp(stock?.last_updated_at)}
+          </p>
+          {stock?.active_events?.length > 0 && (
+            <p className="mt-1 text-xs text-gold-light">
+              Events: {stock.active_events.map((event) => formatEventName(event.event_type)).join(', ')}
+            </p>
+          )}
         </div>
         <div className="flex items-end gap-3">
           <p className="text-3xl font-semibold tracking-tight text-gold-light">
-            {loading ? 'Loading…' : formatCurrency(price)}
+            {loading ? 'Loading…' : formatCoins(price)}
           </p>
           <p className={`mb-1 inline-flex items-center gap-1 text-sm ${isPositive ? 'text-positive' : 'text-negative'}`}>
             {isPositive ? <ArrowUpRight size={15} /> : <ArrowDownRight size={15} />}
-            {formatCurrency(Math.abs(change))} ({changePercent.toFixed(2)}%)
+            {formatCoins(Math.abs(change))} ({changePercent.toFixed(2)}%)
           </p>
         </div>
       </section>
@@ -266,14 +280,14 @@ const StockDetails = () => {
                     axisLine={false}
                     tickLine={false}
                     domain={['auto', 'auto']}
-                    tickFormatter={(value) => `₹${Number(value).toLocaleString('en-IN')}`}
+                    tickFormatter={formatCoinNumber}
                   />
                   <YAxis yAxisId="volume" orientation="right" hide />
                   <Tooltip
                     formatter={(value, name) =>
                       name === 'Volume'
                         ? [Number(value).toLocaleString('en-IN'), name]
-                        : [formatCurrency(Number(value)), name]
+                        : [formatCoins(Number(value)), name]
                     }
                     contentStyle={{
                       backgroundColor: '#182943',
@@ -369,14 +383,14 @@ const StockDetails = () => {
               <div className="rounded-lg border border-line bg-midnight p-3">
                 <p className="text-xs text-muted">Available virtual cash</p>
                 <p className="mt-1 font-medium">
-                  {account ? formatCurrency(account.available_cash) : 'Loading account…'}
+                  {account ? <CoinAmount value={account.available_cash} /> : 'Loading account…'}
                 </p>
                 <p className="mt-3 text-xs text-muted">
                   Current holding: {holdings.find((holding) => holding.symbol === normalizedSymbol)?.quantity || 0} shares
                 </p>
                 <p className="mt-3 text-xs text-muted">Indicative order value</p>
                 <p className="mt-1 font-semibold text-ink">
-                  {quantity && Number.isFinite(price) ? formatCurrency(price * Number(quantity)) : '—'}
+                  {quantity && Number.isFinite(price) ? <CoinAmount value={price * Number(quantity)} /> : '—'}
                 </p>
               </div>
               <button
@@ -413,7 +427,7 @@ const OhlcValue = ({ label, value, volume = false }) => (
         ? '—'
         : volume
           ? Number(value).toLocaleString('en-IN')
-          : formatCurrency(Number(value))}
+          : formatCoins(Number(value))}
     </p>
   </div>
 );

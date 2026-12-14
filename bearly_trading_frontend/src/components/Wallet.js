@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Plus, Wallet as WalletIcon } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
 import { getApiErrorMessage, wallet } from '../services/api';
+import CoinAmount from './CoinAmount';
+import { formatINR } from '../utils/currency';
 
 const quickAmounts = [1000, 5000, 10000, 25000];
 const RAZORPAY_CHECKOUT_URL = 'https://checkout.razorpay.com/v1/checkout.js';
@@ -27,13 +28,6 @@ const makeIdempotencyKey = () => {
   return Array.from(randomBytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 };
 
-const formatCurrency = (value) =>
-  new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 2,
-  }).format(value);
-
 const readAmount = (data, ...keys) => {
   for (const key of keys) {
     if (data?.[key] !== undefined && data[key] !== null) {
@@ -45,8 +39,6 @@ const readAmount = (data, ...keys) => {
 };
 
 const Wallet = () => {
-  const { user } = useAuth();
-  const userId = user?.id ?? user?.user_id;
   const [walletData, setWalletData] = useState(null);
   const [transactions, setTransactions] = useState([]);
   const [payments, setPayments] = useState([]);
@@ -57,16 +49,11 @@ const Wallet = () => {
   const [success, setSuccess] = useState('');
 
   const loadWallet = async () => {
-    if (!userId) {
-      setError('Your account could not be identified. Please sign in again.');
-      setLoading(false);
-      return;
-    }
     try {
       const [walletResponse, transactionResponse, paymentResponse] = await Promise.all([
-        wallet.getWallet(userId),
-        wallet.getTransactions(userId),
-        wallet.getPayments(userId),
+        wallet.getWallet(),
+        wallet.getTransactions(),
+        wallet.getPayments(),
       ]);
       setWalletData(walletResponse.data);
       setTransactions(Array.isArray(transactionResponse.data) ? transactionResponse.data : []);
@@ -82,16 +69,11 @@ const Wallet = () => {
   useEffect(() => {
     let active = true;
     const fetchWallet = async () => {
-      if (!userId) {
-        setError('Your account could not be identified. Please sign in again.');
-        setLoading(false);
-        return;
-      }
       try {
         const [walletResponse, transactionResponse, paymentResponse] = await Promise.all([
-          wallet.getWallet(userId),
-          wallet.getTransactions(userId),
-          wallet.getPayments(userId),
+          wallet.getWallet(),
+          wallet.getTransactions(),
+          wallet.getPayments(),
         ]);
         if (active) {
           setWalletData(walletResponse.data);
@@ -113,7 +95,7 @@ const Wallet = () => {
     return () => {
       active = false;
     };
-  }, [userId]);
+  }, []);
 
   const handleTopUp = async (event) => {
     event.preventDefault();
@@ -124,15 +106,9 @@ const Wallet = () => {
       setError('Enter an amount from ₹1 to ₹1,00,000.');
       return;
     }
-    if (!userId) {
-      setError('Your account could not be identified. Please sign in again.');
-      return;
-    }
-
     setSubmitting(true);
     try {
       const orderResponse = await wallet.createPaymentOrder(
-        userId,
         parsedAmount,
         makeIdempotencyKey(),
       );
@@ -151,13 +127,13 @@ const Wallet = () => {
           verified = true;
           setError('');
           try {
-            const verification = await wallet.verifyPayment(userId, {
+            const verification = await wallet.verifyPayment({
               order_id: result.razorpay_order_id,
               payment_id: result.razorpay_payment_id,
               signature: result.razorpay_signature,
             });
             if (verification.data?.credited) {
-              setSuccess(`${formatCurrency(parsedAmount)} in virtual credits was verified and added.`);
+              setSuccess(`Your payment of ${formatINR(parsedAmount)} was verified. Your virtual coin balance has been updated.`);
             } else {
               setSuccess('Payment received by the provider; virtual credits remain pending server confirmation.');
             }
@@ -173,7 +149,7 @@ const Wallet = () => {
           ondismiss: async () => {
             if (!verified) {
               try {
-                await wallet.cancelPayment(userId, order.order_id);
+                await wallet.cancelPayment(order.order_id);
                 setError('Checkout was closed. No virtual credits were added.');
                 setLoading(true);
                 await loadWallet();
@@ -188,7 +164,7 @@ const Wallet = () => {
       checkout.on('payment.failed', async () => {
         setError('Payment was not completed. No virtual credits were added.');
         try {
-          await wallet.cancelPayment(userId, order.order_id);
+          await wallet.cancelPayment(order.order_id);
           setLoading(true);
           await loadWallet();
         } catch (requestError) {
@@ -214,10 +190,10 @@ const Wallet = () => {
   return (
     <div className="space-y-6">
       <section>
-        <p className="text-sm font-medium text-gold">Simulated currency · INR</p>
+        <p className="text-sm font-medium text-gold">Virtual Coins</p>
         <h2 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Virtual wallet</h2>
         <p className="mt-2 text-sm text-muted">
-          Credits are for simulated trading only: they do not represent real shares, cannot be withdrawn, and have no cash redemption value.
+          Coins are virtual in-app simulation units, not legal tender, deposits, investments, or withdrawable cash. Simulated results are not actual financial returns.
         </p>
       </section>
 
@@ -249,7 +225,7 @@ const Wallet = () => {
             <div>
               <h3 className="font-semibold">Add virtual money</h3>
               <p className="mt-1 text-sm leading-5 text-muted">
-                Secure checkout is in provider test mode pending merchant approval. No real payment is enabled here.
+                Payment checkout charges actual INR. Confirm the provider's final amount before paying; wallet balances are for simulated trading only.
               </p>
             </div>
           </div>
@@ -262,13 +238,13 @@ const Wallet = () => {
                   onClick={() => setAmount(String(quickAmount))}
                   className="rounded-lg border border-line bg-midnight px-3 py-2 text-sm text-muted transition hover:border-gold/60 hover:text-gold-light"
                 >
-                  {formatCurrency(quickAmount)}
+                  {formatINR(quickAmount)}
                 </button>
               ))}
             </div>
             <div>
               <label htmlFor="top-up-amount" className="mb-2 block text-sm font-medium text-muted">
-                Custom amount (INR)
+                Payment amount (INR)
               </label>
               <input
                 id="top-up-amount"
@@ -331,7 +307,7 @@ const Wallet = () => {
                             : 'Virtual wallet'}
                         </td>
                         <td className={`px-5 py-4 text-right font-medium ${incoming ? 'text-positive' : 'text-ink'}`}>
-                          {incoming ? '+' : '−'}{formatCurrency(Math.abs(transactionAmount))}
+                          {incoming ? '+' : '−'}<CoinAmount value={Math.abs(transactionAmount)} iconSize={13} />
                         </td>
                         <td className="whitespace-nowrap px-5 py-4 text-right text-muted">
                           {transaction.timestamp ? new Date(transaction.timestamp).toLocaleDateString('en-IN') : '—'}
@@ -374,7 +350,7 @@ const Wallet = () => {
                   <tr key={payment.id}>
                     <td className="px-5 py-4 font-medium">#{payment.id}</td>
                     <td className="px-5 py-4 text-muted">{payment.payment_id || payment.order_id || '—'}</td>
-                    <td className="px-5 py-4 text-right">{formatCurrency(Number(payment.amount || 0))}</td>
+                    <td className="px-5 py-4 text-right">{formatINR(Number(payment.amount || 0))}</td>
                     <td className="px-5 py-4 text-right capitalize">{payment.status.replaceAll('_', ' ')}</td>
                     <td className="whitespace-nowrap px-5 py-4 text-right text-muted">
                       {payment.created_at ? new Date(payment.created_at).toLocaleString('en-IN') : '—'}
@@ -396,7 +372,7 @@ const WalletMetric = ({ label, value, loading, highlight = false }) => (
   <div className="rounded-xl border border-line bg-panel p-4 shadow-panel">
     <p className="text-xs text-muted">{label}</p>
     <p className={`mt-3 text-xl font-semibold ${highlight ? 'text-gold-light' : 'text-ink'}`}>
-      {loading ? 'Loading…' : value === null ? '—' : formatCurrency(value)}
+      {loading ? 'Loading…' : value === null ? '—' : <CoinAmount value={value} />}
     </p>
   </div>
 );

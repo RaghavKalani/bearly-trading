@@ -21,10 +21,13 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import CoinAmount from './CoinAmount';
+import { formatCoinNumber, formatCoins } from '../utils/currency';
 import {
   achievements,
   getApiErrorMessage,
   market,
+  MARKET_POLL_INTERVAL_MS,
   portfolio,
   trading,
   wallet,
@@ -32,17 +35,9 @@ import {
 
 const chartColors = ['#C9A451', '#E0BD70', '#71839D', '#65B88A', '#8CA1BC'];
 
-const formatCurrency = (value) =>
-  new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 2,
-  }).format(value);
-
 const Dashboard = () => {
   const { user } = useAuth();
-  const userId = user?.id ?? user?.user_id;
-  const displayName = user?.username || 'Trader';
+  const displayName = user?.display_name || user?.full_name || 'Trader';
   const [holdings, setHoldings] = useState([]);
   const [trades, setTrades] = useState([]);
   const [walletData, setWalletData] = useState(null);
@@ -58,20 +53,14 @@ const Dashboard = () => {
     let active = true;
 
     const loadDashboard = async () => {
-      if (!userId) {
-        setErrors({ account: 'Your account could not be identified. Please sign in again.' });
-        setLoading(false);
-        return;
-      }
-
       const results = await Promise.allSettled([
-        portfolio.getPortfolio(userId),
-        trading.getTradeHistory(userId),
-        wallet.getWallet(userId),
+        portfolio.getPortfolio(),
+        trading.getTradeHistory(),
+        wallet.getWallet(),
         market.getStocks(),
-        market.getWatchlist(userId),
-        portfolio.getHistory(userId),
-        achievements.getAchievements(userId),
+        market.getWatchlist(),
+        portfolio.getHistory(),
+        achievements.getAchievements(),
       ]);
 
       if (!active) return;
@@ -135,7 +124,51 @@ const Dashboard = () => {
     return () => {
       active = false;
     };
-  }, [userId]);
+  }, [user?.id]);
+
+  useEffect(() => {
+    let active = true;
+    let requestId = 0;
+    const refreshLiveMarket = async () => {
+      const currentRequestId = ++requestId;
+      const results = await Promise.allSettled([
+        portfolio.getPortfolio(),
+        wallet.getWallet(),
+        market.getStocks(),
+      ]);
+      if (!active || currentRequestId !== requestId) return;
+
+      const [portfolioResult, walletResult, marketResult] = results;
+      if (portfolioResult.status === 'fulfilled') {
+        const data = portfolioResult.value.data;
+        setHoldings(Array.isArray(data) ? data : data?.holdings || []);
+      }
+      if (walletResult.status === 'fulfilled') setWalletData(walletResult.value.data);
+      if (marketResult.status === 'fulfilled') {
+        const data = marketResult.value.data;
+        setStocks(Array.isArray(data) ? data : data?.stocks || []);
+        setMarketStatus(data?.market_status || data?.label || data?.status || 'Paper trading');
+      }
+      setErrors((current) => {
+        const next = { ...current };
+        [
+          ['portfolio', portfolioResult],
+          ['wallet', walletResult],
+          ['market', marketResult],
+        ].forEach(([key, result]) => {
+          if (result.status === 'fulfilled') delete next[key];
+          else next[key] = getApiErrorMessage(result.reason, `Unable to refresh ${key}.`);
+        });
+        return next;
+      });
+    };
+
+    const poll = window.setInterval(refreshLiveMarket, MARKET_POLL_INTERVAL_MS);
+    return () => {
+      active = false;
+      window.clearInterval(poll);
+    };
+  }, [user?.id]);
 
   const holdingsValue = holdings.reduce(
     (total, holding) => total + Number(holding.total_value || 0),
@@ -204,27 +237,27 @@ const Dashboard = () => {
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-5">
         <MetricCard
           label="Portfolio value"
-          value={loading ? 'Loading…' : portfolioValue === null ? 'Unavailable' : formatCurrency(portfolioValue)}
+          value={loading ? 'Loading…' : portfolioValue === null ? 'Unavailable' : <CoinAmount value={portfolioValue} />}
           detail="Available cash plus current holdings"
           icon={Briefcase}
           accent
         />
         <MetricCard
           label="Available virtual cash"
-          value={loading ? 'Loading…' : cashBalance === null ? 'Unavailable' : formatCurrency(cashBalance)}
-          detail="Simulated INR balance"
+          value={loading ? 'Loading…' : cashBalance === null ? 'Unavailable' : <CoinAmount value={cashBalance} />}
+          detail="Virtual in-app simulation units"
           icon={WalletIcon}
         />
         <MetricCard
           label="Total profit / loss"
-          value={loading ? 'Loading…' : totalProfitLoss === null ? 'Unavailable' : formatCurrency(totalProfitLoss)}
+          value={loading ? 'Loading…' : totalProfitLoss === null ? 'Unavailable' : <CoinAmount value={totalProfitLoss} />}
           detail="Calculated by the wallet service"
           icon={totalProfitLoss !== null && totalProfitLoss < 0 ? ArrowDownRight : ArrowUpRight}
           positive={totalProfitLoss !== null && totalProfitLoss >= 0}
         />
         <MetricCard
           label="Daily profit / loss"
-          value={loading ? 'Loading…' : dailyProfitLoss === null ? 'Unavailable' : formatCurrency(dailyProfitLoss)}
+          value={loading ? 'Loading…' : dailyProfitLoss === null ? 'Unavailable' : <CoinAmount value={dailyProfitLoss} />}
           detail="Current trading day"
           icon={dailyProfitLoss !== null && dailyProfitLoss < 0 ? ArrowDownRight : ArrowUpRight}
           positive={dailyProfitLoss !== null && dailyProfitLoss >= 0}
@@ -273,10 +306,10 @@ const Dashboard = () => {
                     tick={{ fill: '#AAB6C8', fontSize: 11 }}
                     axisLine={false}
                     tickLine={false}
-                    tickFormatter={(value) => `₹${Number(value).toLocaleString('en-IN')}`}
+                    tickFormatter={formatCoinNumber}
                   />
                   <Tooltip
-                    formatter={(value) => formatCurrency(Number(value))}
+                    formatter={(value) => formatCoins(Number(value))}
                     labelFormatter={(value) => new Date(value).toLocaleString('en-IN')}
                     contentStyle={{
                       backgroundColor: '#182943',
@@ -323,7 +356,7 @@ const Dashboard = () => {
                       ))}
                     </Pie>
                     <Tooltip
-                      formatter={(value) => formatCurrency(Number(value))}
+                      formatter={(value) => formatCoins(Number(value))}
                       contentStyle={{
                         backgroundColor: '#182943',
                         border: '1px solid #31435A',
@@ -341,7 +374,7 @@ const Dashboard = () => {
                       <span className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: chartColors[index % chartColors.length] }} />
                       <span className="truncate text-muted">{holding.name}</span>
                     </span>
-                    <span>{formatCurrency(holding.value)}</span>
+                    <span>{formatCoins(holding.value)}</span>
                   </li>
                 ))}
               </ul>
@@ -399,7 +432,7 @@ const Dashboard = () => {
                   <li key={symbol} className="flex items-center justify-between gap-4 py-3 text-sm">
                     <Link to={`/market/${encodeURIComponent(symbol)}`} className="font-medium hover:text-gold-light">{symbol}</Link>
                     <span className="text-muted">
-                      {stock ? formatCurrency(Number(stock.price ?? stock.current_price ?? 0)) : '—'}
+                      {stock ? formatCoins(Number(stock.price ?? stock.current_price ?? 0)) : '—'}
                     </span>
                   </li>
                 );
@@ -438,7 +471,7 @@ const Dashboard = () => {
                     </div>
                   </div>
                   <div className="shrink-0 text-right">
-                    <p className="text-sm font-medium">{formatCurrency(Number(trade.price || 0))}</p>
+                    <p className="text-sm font-medium">{formatCoins(Number(trade.price || 0))}</p>
                     <p className="text-xs text-muted">{trade.timestamp ? new Date(trade.timestamp).toLocaleDateString('en-IN') : '—'}</p>
                   </div>
                 </li>

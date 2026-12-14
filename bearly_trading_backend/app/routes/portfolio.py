@@ -1,16 +1,47 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
-from app import database, crud, models
+from app import auth, database, crud, models
 from datetime import datetime
 
 router = APIRouter(prefix="/portfolio", tags=["Portfolio"])
 
+@router.get("/me")
+def get_my_portfolio(
+    user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    return crud.get_portfolio(db, user.id)
+
+
+@router.get("/me/history")
+def get_my_portfolio_history(
+    user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    return _portfolio_history(user.id, db)
+
+
 @router.get("/{user_id}")
-def get_user_portfolio(user_id: int, db: Session = Depends(database.get_db)):
+def get_user_portfolio(
+    user_id: int,
+    user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    user_id = auth.verify_user_ownership(user_id, user)
     return crud.get_portfolio(db, user_id)
 
+
 @router.get("/{user_id}/history")
-def get_user_portfolio_history(user_id: int, db: Session = Depends(database.get_db)):
+def get_user_portfolio_history(
+    user_id: int,
+    user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    user_id = auth.verify_user_ownership(user_id, user)
+    return _portfolio_history(user_id, db)
+
+
+def _portfolio_history(user_id: int, db: Session):
     snapshots = db.query(models.PortfolioSnapshot).filter_by(
         user_id=user_id
     ).order_by(models.PortfolioSnapshot.timestamp.asc()).all()

@@ -27,11 +27,30 @@ Live mode additionally requires `RAZORPAY_MODE=live`, matching `rzp_live_...` cr
 
 ## Run locally
 
-Set environment variables in the process environment (or use an ignored local `.env` file with Uvicorn's `--env-file` option), then run:
+Install the backend dependencies from this directory:
 
 ```powershell
-$env:ALLOW_GUEST_MODE="true"
-uvicorn app.main:app --reload
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Guest mode is intended for local development only; do not enable it on a public deployment.
+Set `DATABASE_URL` to the pooled Neon connection string for application queries and `DATABASE_URL_UNPOOLED` to the direct connection string for Alembic migrations. Both values are required; the backend does not silently fall back to SQLite. Never paste either value into source code or commit `.env`. Apply schema changes using the direct connection:
+
+```powershell
+.\venv\Scripts\alembic.exe upgrade head
+```
+
+Set `APP_ENV=production`, `SESSION_COOKIE_SECURE=true`, and `SESSION_COOKIE_SAMESITE=none` when the browser frontend and API are on different sites. `FRONTEND_ORIGINS` is a comma-separated allowlist of exact browser origins.
+
+The existing local SQLite database is retained as a separate backup/source and is not modified by Neon migrations. SQLite is used only when a SQLite URL is explicitly configured, such as by the isolated backend tests. PostgreSQL startup requires the current Alembic revision; run migrations before starting the API.
+
+Start the API from this directory:
+
+```powershell
+.\venv\Scripts\python.exe -m uvicorn app.main:app --reload
+```
+
+Authentication uses Argon2id password hashes and server-side sessions. The browser receives a Secure/HTTP-only session cookie and a CSRF token held only in memory. Regular sessions expire after 12 hours; “Remember me” sessions expire after 30 days. Changing a password or signing out all devices revokes every active session.
+
+New registrations receive 100,000 virtual Coins in the same transaction as the account, profile, wallet, and initial ledger entry. Coins are in-app simulation units, not legal tender, deposits, investments, or withdrawable cash. Email verification and email-based password recovery are unavailable until an email provider is configured.
+
+Existing users retain their integer database primary keys and receive additive UUID public IDs. Existing SQLite records can be transferred while preserving those keys and their relationships; keep a verified SQLite backup before any transfer.

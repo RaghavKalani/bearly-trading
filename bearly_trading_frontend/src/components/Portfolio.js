@@ -7,43 +7,37 @@ import {
   Tooltip,
 } from 'recharts';
 import { Briefcase, CircleDollarSign } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { getApiErrorMessage, portfolio, wallet } from '../services/api';
+import {
+  getApiErrorMessage,
+  MARKET_POLL_INTERVAL_MS,
+  portfolio,
+  wallet,
+} from '../services/api';
+import CoinAmount from './CoinAmount';
+import { formatCoins } from '../utils/currency';
 
 const chartColors = ['#C9A451', '#E0BD70', '#71839D', '#65B88A', '#8CA1BC'];
 
-const formatCurrency = (value) =>
-  new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 2,
-  }).format(value);
-
 const Portfolio = () => {
-  const { user } = useAuth();
   const [holdings, setHoldings] = useState([]);
   const [walletData, setWalletData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [walletError, setWalletError] = useState('');
-  const userId = user?.id ?? user?.user_id;
 
   useEffect(() => {
     let active = true;
+    let requestId = 0;
 
-    const fetchPortfolio = async () => {
-      if (!userId) {
-        setError('Your account could not be identified. Please sign in again.');
-        setLoading(false);
-        return;
-      }
-
+    const fetchPortfolio = async (initial = false) => {
+      const currentRequestId = ++requestId;
+      if (initial) setLoading(true);
       try {
         const [portfolioResult, walletResult] = await Promise.allSettled([
-          portfolio.getPortfolio(userId),
-          wallet.getWallet(userId),
+          portfolio.getPortfolio(),
+          wallet.getWallet(),
         ]);
-        if (active) {
+        if (active && currentRequestId === requestId) {
           if (portfolioResult.status === 'fulfilled') {
             setHoldings(Array.isArray(portfolioResult.value.data) ? portfolioResult.value.data : []);
             setError('');
@@ -58,21 +52,26 @@ const Portfolio = () => {
           }
         }
       } catch (requestError) {
-        if (active) {
+        if (active && currentRequestId === requestId) {
           setError(getApiErrorMessage(requestError, 'Unable to load your portfolio.'));
         }
       } finally {
-        if (active) {
+        if (active && initial) {
           setLoading(false);
         }
       }
     };
 
-    fetchPortfolio();
+    fetchPortfolio(true);
+    const poll = window.setInterval(
+      () => fetchPortfolio(false),
+      MARKET_POLL_INTERVAL_MS,
+    );
     return () => {
       active = false;
+      window.clearInterval(poll);
     };
-  }, [userId]);
+  }, []);
 
   const totalValue = holdings.reduce(
     (total, holding) => total + Number(holding.total_value || 0),
@@ -111,26 +110,26 @@ const Portfolio = () => {
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
         <SummaryCard
           label="Portfolio value"
-          value={loading ? 'Loading…' : portfolioValue === null ? 'Unavailable' : formatCurrency(portfolioValue)}
+          value={loading ? 'Loading…' : portfolioValue === null ? 'Unavailable' : <CoinAmount value={portfolioValue} />}
           detail="Available cash and holdings"
           icon={CircleDollarSign}
           accent
         />
         <SummaryCard
           label="Available virtual cash"
-          value={loading ? 'Loading…' : availableCash === null ? 'Unavailable' : formatCurrency(availableCash)}
-          detail="Simulated INR balance"
+          value={loading ? 'Loading…' : availableCash === null ? 'Unavailable' : <CoinAmount value={availableCash} />}
+          detail="Virtual in-app simulation units"
           icon={CircleDollarSign}
         />
         <SummaryCard
           label="Holdings market value"
-          value={loading ? 'Loading…' : error ? 'Unavailable' : formatCurrency(totalValue)}
+          value={loading ? 'Loading…' : error ? 'Unavailable' : <CoinAmount value={totalValue} />}
           detail="Current value of open positions"
           icon={Briefcase}
         />
         <SummaryCard
           label="Total profit / loss"
-          value={loading ? 'Loading…' : totalProfitLoss === null ? 'Unavailable' : formatCurrency(totalProfitLoss)}
+          value={loading ? 'Loading…' : totalProfitLoss === null ? 'Unavailable' : <CoinAmount value={totalProfitLoss} />}
           detail="Since account funding"
           icon={CircleDollarSign}
         />
@@ -169,7 +168,7 @@ const Portfolio = () => {
                       ))}
                     </Pie>
                     <Tooltip
-                      formatter={(value) => formatCurrency(Number(value))}
+                      formatter={(value) => formatCoins(Number(value))}
                       contentStyle={{
                         backgroundColor: '#182943',
                         border: '1px solid #31435A',
@@ -190,7 +189,7 @@ const Portfolio = () => {
                       />
                       {holding.name}
                     </span>
-                    <span>{formatCurrency(holding.value)}</span>
+                    <span>{formatCoins(holding.value)}</span>
                   </li>
                 ))}
               </ul>
@@ -228,22 +227,22 @@ const Portfolio = () => {
                       <td className="px-5 py-4 font-medium">{holding.symbol}</td>
                       <td className="px-5 py-4 text-right text-muted">{holding.quantity}</td>
                       <td className="px-5 py-4 text-right">
-                        {formatCurrency(Number(holding.current_price || 0))}
+                        {formatCoins(Number(holding.current_price || 0))}
                       </td>
                       <td className="px-5 py-4 text-right text-muted">
                         {holding.cost_basis === undefined
                           ? '—'
-                          : formatCurrency(Number(holding.cost_basis) * Number(holding.quantity))}
+                          : formatCoins(Number(holding.cost_basis) * Number(holding.quantity))}
                       </td>
                       <td className="px-5 py-4 text-right font-medium">
-                        {formatCurrency(Number(holding.total_value || 0))}
+                        {formatCoins(Number(holding.total_value || 0))}
                       </td>
                       <td className={`px-5 py-4 text-right font-medium ${
                         Number(holding.unrealized_profit_loss || 0) >= 0 ? 'text-positive' : 'text-negative'
                       }`}>
                         {holding.unrealized_profit_loss === undefined
                           ? '—'
-                          : formatCurrency(Number(holding.unrealized_profit_loss))}
+                          : formatCoins(Number(holding.unrealized_profit_loss))}
                       </td>
                     </tr>
                   ))}
@@ -260,7 +259,7 @@ const Portfolio = () => {
       </section>
 
       <p className="text-xs text-muted">
-        All balances and prices shown are simulated for paper trading.
+        All displayed amounts are virtual Coins used only for simulated paper trading.
       </p>
     </div>
   );

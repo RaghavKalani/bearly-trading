@@ -1,26 +1,32 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Eye, EyeOff } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { GoogleLogin } from '@react-oauth/google';
 import BearLogo from './BearLogo';
 
 const Login = () => {
-  const [error, setError] = useState('');
-  const { googleLogin } = useAuth();
+  const { login, authError } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
 
-  const handleGoogleSuccess = async (credentialResponse) => {
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    setError('');
+    setSubmitting(true);
     try {
-      setError('');
-      await googleLogin(credentialResponse.credential);
-      navigate('/');
-    } catch (err) {
-      setError(typeof err === 'string' ? err : err.message || 'Failed to login with Google');
+      await login(email, password, rememberMe);
+      navigate(location.state?.from?.pathname || '/', { replace: true });
+    } catch (requestError) {
+      setError(requestError.message || 'Sign-in failed. Please try again.');
+    } finally {
+      setSubmitting(false);
     }
-  };
-
-  const handleGoogleError = () => {
-    setError('Google login failed. Please try again.');
   };
 
   return (
@@ -31,47 +37,86 @@ const Login = () => {
           <p className="mt-5 text-xs font-semibold uppercase tracking-[0.2em] text-gold">
             Bearly Trading
           </p>
-          <h1 className="mt-2 text-2xl font-semibold tracking-tight text-ink">
-            Welcome back
-          </h1>
+          <h1 className="mt-2 text-2xl font-semibold tracking-tight text-ink">Welcome back</h1>
           <p className="mt-2 text-sm leading-6 text-muted">
-            Sign in securely with your Google account to continue to your trading workspace.
+            Sign in to your account to continue your simulated trading.
           </p>
         </div>
 
-        {error && (
-          <div role="alert" className="mt-6 rounded-lg border border-negative/40 bg-negative/10 p-3 text-center text-sm text-ink">
-            {error}
+        {(error || authError) && (
+          <div role="alert" className="mt-6 rounded-lg border border-negative/40 bg-negative/10 p-3 text-sm text-ink">
+            {error || authError}
           </div>
         )}
 
-        <div className="mt-8 rounded-xl border border-line bg-navy/70 p-4">
-          <div className="flex justify-center">
-            <GoogleLogin
-              onSuccess={handleGoogleSuccess}
-              onError={handleGoogleError}
-              theme="filled_black"
-              size="large"
-              text="continue_with"
-              width="280"
+        <form onSubmit={handleSubmit} className="mt-7 space-y-4">
+          <div>
+            <label htmlFor="login-email" className="mb-2 block text-sm font-medium text-muted">
+              Email address
+            </label>
+            <input
+              id="login-email"
+              type="email"
+              autoComplete="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              className="w-full rounded-lg border-line bg-navy px-3 py-2.5 text-ink placeholder:text-muted/70 focus:border-gold focus:ring-gold"
+              required
             />
           </div>
-        </div>
-
-        <div className="mt-6 border-t border-line pt-5 text-center">
-          <p className="text-sm text-muted">
-            Secure authentication powered by Google
-          </p>
-          <p className="mt-2 text-xs leading-5 text-muted">
-            Your password is never shared with Bearly Trading.
-          </p>
-          <p className="mt-4 text-sm text-muted">
-            New to Bearly Trading?{' '}
-            <Link to="/register" className="font-medium text-gold-light hover:text-gold">
-              Create an account
+          <div>
+            <label htmlFor="login-password" className="mb-2 block text-sm font-medium text-muted">
+              Password
+            </label>
+            <div className="relative">
+              <input
+                id="login-password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                className="w-full rounded-lg border-line bg-navy px-3 py-2.5 pr-11 text-ink focus:border-gold focus:ring-gold"
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((visible) => !visible)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="absolute inset-y-0 right-0 inline-flex w-11 items-center justify-center text-muted hover:text-ink"
+              >
+                {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+              </button>
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-3 text-sm">
+            <label className="inline-flex items-center gap-2 text-muted">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(event) => setRememberMe(event.target.checked)}
+                className="rounded border-line bg-navy text-gold focus:ring-gold"
+              />
+              Remember me
+            </label>
+            <Link to="/forgot-password" className="font-medium text-gold-light hover:text-gold">
+              Forgot password?
             </Link>
-          </p>
-        </div>
+          </div>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full rounded-lg bg-gold px-4 py-3 text-sm font-semibold text-navy transition-colors hover:bg-gold-light disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {submitting ? 'Signing in…' : 'Sign in'}
+          </button>
+        </form>
+
+        <p className="mt-6 text-center text-sm text-muted">
+          New to Bearly Trading?{' '}
+          <Link to="/signup" className="font-medium text-gold-light hover:text-gold">
+            Create an account
+          </Link>
+        </p>
       </div>
     </div>
   );
